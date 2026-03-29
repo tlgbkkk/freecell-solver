@@ -5,7 +5,9 @@ import random
 from pysol_cards.deal_game import Game
 from logic import (SUITS_MAP, INV_SUITS, foundation_suits, get_color,
                    get_max_movable_cards, is_valid_sequence, decode_state)
-from bdfs import run_bfs, run_dfs
+from dfs import run_bfs, run_dfs
+
+last_move_time = 0
 
 # config
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -66,7 +68,11 @@ def init_random_pysol_game():
     solver_ctx = {
         'is_solving': False,
         'status': f"Ready (Seed: {game_num})",
-        'path': []
+        'path': [],
+        'peak_memory': 0,
+        'current_memory': 0,
+        'initial_memory': 0,
+        'current_algo': 'None'
     }
 
     return tableaus, free_cells, foundations, solver_ctx
@@ -76,17 +82,10 @@ tableaus, free_cells, foundations, solver_ctx = init_random_pysol_game()
 
 # UI update
 def update_board_from_state(state):
-    """
-    Updated to handle the tuple-based state (tabs, fcs, founds) 
-    returned by the optimized solver.
-    """
     global tableaus, free_cells, foundations
-    
-    # State is now directly (tableaus, free_cells, foundations)
     tabs, fcs, founds = state
 
-    # 1. Update Foundations
-    # founds is a tuple of ranks (e.g., (0, 5, 2, 13))
+    # 1. Foundations
     new_foundations = [[] for _ in range(4)]
     for i, rank_count in enumerate(founds):
         suit = foundation_suits[i]
@@ -94,19 +93,15 @@ def update_board_from_state(state):
             new_foundations[i].append(make_card(rank, suit))
     foundations = new_foundations
 
-    # 2. Update Free Cells
-    # fcs is a tuple of (rank, suit) or None
-    free_cells = [make_card(c[0], c[1]) if c else None for c in fcs]
-    # Ensure it always has 4 slots
+    # 2. Free Cells - SỬA LỖI NONE TẠI ĐÂY
+    free_cells = [make_card(c[0], c[1]) if c is not None else None for c in fcs]
     while len(free_cells) < 4:
         free_cells.append(None)
 
-    # 3. Update Tableaus
-    # tabs is a tuple of tuples of (rank, suit)
+    # 3. Tableaus
     new_tableaus = []
     for col in tabs:
         new_tableaus.append([make_card(r, s) for r, s in col])
-    # Ensure we have exactly 8 columns for the layout logic
     while len(new_tableaus) < 8:
         new_tableaus.append([])
     tableaus = new_tableaus
@@ -128,14 +123,14 @@ def get_layout_positions(tabs, fcs, founds):
 animating = False
 anim_card_key, anim_start_pos, anim_end_pos = None, (0, 0), (0, 0)
 anim_start_time = 0
-ANIM_DURATION = 500
+ANIM_DURATION = 100
 
 dragging_cards = []
 drag_offset_x = drag_offset_y = 0
 source_type = source_index = None
 
-buttons = {"BFS": pygame.Rect(50, 720, 100, 40), "DFS": pygame.Rect(170, 720, 100, 40),
-           "UCS": pygame.Rect(290, 720, 100, 40), "A*": pygame.Rect(410, 720, 100, 40)}
+buttons = {"BFS": pygame.Rect(50, 760, 100, 30), "DFS": pygame.Rect(170, 760, 100, 30),
+           "UCS": pygame.Rect(290, 760, 100, 30), "A*": pygame.Rect(410, 760, 100, 30)}
 
 
 def validate_drop(cards, dest_type, dest_idx):
@@ -151,7 +146,9 @@ def validate_drop(cards, dest_type, dest_idx):
         empty_fc, empty_cols = free_cells.count(None), sum(1 for c in tableaus if not c)
         if not col: return len(cards) <= get_max_movable_cards(empty_fc, empty_cols, True)
         if len(cards) > get_max_movable_cards(empty_fc, empty_cols, False): return False
-        return first_card['color'] != col[-1]['color'] and first_card['rank'] == col[-1]['rank'] - 1
+        # Kiểm tra: rank phải nhỏ hơn 1 so với card dưới, và màu phải khác
+        last_card = col[-1]
+        return first_card['color'] != last_card['color'] and first_card['rank'] == last_card['rank'] - 1
 
 
 def execute_move(cards, dest_type, dest_idx):
@@ -174,39 +171,40 @@ while running:
 
     # auto play
     if solver_ctx['path'] and not animating:
-        next_state = solver_ctx['path'].pop(0)
+        if current_time - last_move_time > 300:
+            next_state = solver_ctx['path'].pop(0)
 
-    
-        current_tabs = tuple(tuple((c['rank'], c['suit']) for c in col) for col in tableaus)
-        current_fcs = tuple((c['rank'], c['suit']) if c else None for c in free_cells)
-        current_founds = tuple(len(f) for f in foundations)
+            current_tabs = tuple(tuple((c['rank'], c['suit']) for c in col) for col in tableaus)
+            current_fcs = tuple((c['rank'], c['suit']) if c else None for c in free_cells)
+            current_founds = tuple(len(f) for f in foundations)
 
-        pos_old = get_layout_positions(current_tabs, current_fcs, current_founds)
-        
-       
-        next_tabs, next_fcs, next_founds = next_state
+            pos_old = get_layout_positions(current_tabs, current_fcs, current_founds)
             
-        pos_new = get_layout_positions(next_tabs, next_fcs, next_founds)
+            next_tabs, next_fcs, next_founds = next_state
+                
+            pos_new = get_layout_positions(next_tabs, next_fcs, next_founds)
+            moved_key = next((k for k in pos_new if k in pos_old and pos_old[k] != pos_new[k]), None)
 
-        
-        moved_key = next((k for k in pos_new if k in pos_old and pos_old[k] != pos_new[k]), None)
+            if moved_key:
+                animating, anim_card_key = True, moved_key
+                anim_start_pos, anim_end_pos = pos_old[moved_key], pos_new[moved_key]
+                anim_start_time = current_time
 
-        if moved_key:
-            animating, anim_card_key = True, moved_key
-            anim_start_pos, anim_end_pos = pos_old[moved_key], pos_new[moved_key]
-            anim_start_time = current_time
-
-        
-        update_board_from_state(next_state)
-        
-        if not solver_ctx['path']: 
-            solver_ctx['status'] = "Finished Auto-playing!"
+            update_board_from_state(next_state)
+            last_move_time = current_time
+            
+            if not solver_ctx['path']: 
+                solver_ctx['status'] = "Finished Auto-playing!"
 
 
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
             running = False
             solver_ctx['is_solving'] = False
+
+
+        if solver_ctx.get('is_solving') or solver_ctx.get('path'):
+            continue
 
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and not solver_ctx['path']:
             if solver_ctx['is_solving']:
@@ -219,6 +217,7 @@ while running:
             if buttons["BFS"].collidepoint(mouse_x, mouse_y):
                 if not solver_ctx['is_solving']:
                     solver_ctx['is_solving'] = True
+                    solver_ctx['current'] = "BFS"
                     start_tabs = tuple(tuple((c['rank'], c['suit']) for c in col) for col in tableaus)
                     start_fcs = tuple((c['rank'], c['suit']) if c else None for c in free_cells)
                     start_founds = tuple(len(f) for f in foundations)
@@ -229,12 +228,13 @@ while running:
             elif buttons["DFS"].collidepoint(mouse_x, mouse_y):
                 if not solver_ctx['is_solving']:
                     solver_ctx['is_solving'] = True
+                    solver_ctx['current_algo'] = "DFS" # Thêm dòng này
+
                     start_tabs = tuple(tuple((c['rank'], c['suit']) for c in col) for col in tableaus)
                     start_fcs = tuple((c['rank'], c['suit']) if c else None for c in free_cells)
                     start_founds = tuple(len(f) for f in foundations)
                     threading.Thread(target=run_dfs, args=(start_tabs, start_fcs, start_founds, solver_ctx), 
                                      daemon=True).start()
-                btn_clicked = True
 
                 btn_clicked = True
             elif buttons["UCS"].collidepoint(mouse_x, mouse_y):
@@ -329,11 +329,34 @@ while running:
         curr_y = anim_start_pos[1] + (anim_end_pos[1] - anim_start_pos[1]) * progress
         screen.blit(card_images[f"{anim_card_key[0]:02d}{anim_card_key[1]}.gif"], (curr_x, curr_y))
 
-    status_surf = font.render(f"Status: {solver_ctx['status']}", True, (255, 255, 255))
-    screen.blit(status_surf, (550, 730))
+    panel_rect = pygame.Rect(40, 700, 1060, 100)
+    pygame.draw.rect(screen, (10, 50, 10), panel_rect) # Nền tối
+    pygame.draw.rect(screen, (200, 200, 200), panel_rect, 2) # Viền
+
+    # Lấy dữ liệu an toàn từ dictionary
+    algo = solver_ctx.get('current_algo', 'None')
+    exp = solver_ctx.get('expanded', 0)
+    q_size = solver_ctx.get('queue_size', 0)
+    timer = solver_ctx.get('elapsed_time', 0.0)
+    status = solver_ctx.get('status', 'Ready')
+    peak_mem = solver_ctx.get('peak_memory', 0)
+
+    # Render thông tin
+    txt_algo = font.render(f"Algo: {algo} | {status}", True, (255, 255, 0))
+    txt_exp = font.render(f"Expanded: {exp:,}", True, (255, 255, 255))
+    txt_qs = font.render(f"Queue/Stack: {q_size:,}", True, (255, 255, 255))
+    txt_time = font.render(f"Time: {timer:.2f}s", True, (0, 255, 255))
+    txt_mem = font.render(f"Peak RAM: {peak_mem:.1f}MB", True, (0, 255, 150))
+
+    screen.blit(txt_algo, (50, 705))
+    screen.blit(txt_exp, (50, 735))
+    screen.blit(txt_qs, (280, 735))
+    screen.blit(txt_time, (540, 735))
+    screen.blit(txt_mem, (800, 735))
 
     for name, rect in buttons.items():
-        color = (255, 100, 100) if name == "BFS" and solver_ctx['is_solving'] else (
+        is_active = (name == "BFS" or name == "DFS") and solver_ctx['is_solving']
+        color = (255, 100, 100) if is_active else (
             (180, 180, 180) if rect.collidepoint(mouse_x, mouse_y) else (220, 220, 220))
         pygame.draw.rect(screen, color, rect, border_radius=5)
         text_surf = font.render(name, True, (0, 0, 0))

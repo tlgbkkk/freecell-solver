@@ -6,6 +6,7 @@ from pysol_cards.deal_game import Game
 from logic import (SUITS_MAP, INV_SUITS, foundation_suits, get_color,
                    get_max_movable_cards, is_valid_sequence, decode_state)
 from bfs import run_bfs
+from solver.astar import run_astar_search
 
 # config
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -203,7 +204,15 @@ while running:
                 btn_clicked = True
             elif buttons["A*"].collidepoint(mouse_x, mouse_y):
                 # call A* o day
-
+                if not solver_ctx['is_solving']:
+                    solver_ctx['is_solving'] = True
+                    solver_ctx['path'] = []
+                    start_tabs = tuple(tuple((c['rank'], c['suit']) for c in col) for col in tableaus)
+                    start_fcs = tuple((c['rank'], c['suit']) if c else None for c in free_cells)
+                    start_founds = tuple(len(f) for f in foundations)
+                    threading.Thread(target=run_astar_search, 
+                                     args=(start_tabs, start_fcs, start_founds, solver_ctx),
+                                     daemon=True).start()
                 btn_clicked = True
 
             if btn_clicked: continue

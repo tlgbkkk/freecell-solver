@@ -1,8 +1,13 @@
 import collections
+import time
+import tracemalloc
 from logic import encode_state, decode_state, get_successors
 
 
 def run_bfs(start_tabs, start_fcs, start_founds, ctx):
+    tracemalloc.start()
+    start_time = time.time()
+
     start_b = encode_state(start_tabs, start_fcs, start_founds)
     queue = collections.deque([start_b])
     parent_map = {start_b: None}
@@ -13,17 +18,30 @@ def run_bfs(start_tabs, start_fcs, start_founds, ctx):
         count += 1
 
         if current_b[0:4] == b'\x0d\x0d\x0d\x0d':
-            ctx['status'] = f"Solved in {count} states!"
+            elapsed_time = time.time() - start_time
+            current_ram, peak_ram = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+
+            peak_ram_mb = peak_ram / (1024 * 1024)
+            states_expanded = count
 
             path = []
             curr = current_b
             while curr is not None:
                 path.append(curr)
                 curr = parent_map[curr]
-
             path.reverse()
+
+            print("\n" + "=" * 30)
+            print("BFS SOLVING COMPLETED!")
+            print(f"Time elapsed: {elapsed_time:.3f} seconds")
+            print(f"States expanded: {states_expanded:,}")
+            print(f"Path length: {len(path) - 1} moves")
+            print(f"Peak RAM usage: {peak_ram_mb:.2f} MB")
+            print("=" * 30 + "\n")
+
             ctx['path'] = path[1:]
-            ctx['status'] = f"Auto-playing {len(ctx['path'])} moves (Checked {count} states)"
+            ctx['status'] = "Auto-playing..."
             ctx['is_solving'] = False
             return
 
@@ -35,8 +53,11 @@ def run_bfs(start_tabs, start_fcs, start_founds, ctx):
                 parent_map[succ_b] = current_b
                 queue.append(succ_b)
 
-            ctx['status'] = f"BFS: {count} states..."
+        if count % 1000 == 0:
+            ctx['status'] = f"BFS: {count:,} states..."
 
+    tracemalloc.stop()
     if ctx['is_solving']:
-        ctx['status'] = f"Failed. Explored {count} states."
+        print(f"\n❌ BFS FAILED! Explored {count:,} states without finding a solution.\n")
+        ctx['status'] = "Finished! (No Solution)"
     ctx['is_solving'] = False

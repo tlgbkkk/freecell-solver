@@ -10,7 +10,7 @@ from bfs import run_bfs
 # config
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PICS_DIR = os.path.join(BASE_DIR, "pics")
-WIDTH, HEIGHT = 1100, 800
+WIDTH, HEIGHT = 1300, 800
 FPS = 60
 BG_COLOR = (20, 100, 20)
 
@@ -44,34 +44,34 @@ def make_card(rank, suit):
 
 
 # init game
-def init_random_pysol_game():
-    game_num = random.randint(1, 1000000)
+def init_random_pysol_game(seed=None):
+    game_num = random.randint(1, 1000000) if seed is None else seed
     game = Game(game_id="freecell", game_num=game_num, which_deals="ms")
 
     game.deal()
     game.freecell()
 
-    # 0:Club, 1:Diamond, 2:Heart, 3:Spade
     suit_map = {0: 'c', 1: 'd', 2: 'h', 3: 's'}
 
-    tableaus = [[] for _ in range(8)]
-    free_cells = [None] * 4
-    foundations = [[] for _ in range(4)]
+    new_tableaus = [[] for _ in range(8)]
+    new_free_cells = [None] * 4
+    new_foundations = [[] for _ in range(4)]
 
     for i, col in enumerate(game.board.columns.cols):
         for card in col:
-            # 1 (A) -> 13 (K)
-            tableaus[i].append(make_card(card.rank, suit_map[card.suit]))
+            new_tableaus[i].append(make_card(card.rank, suit_map[card.suit]))
 
-    solver_ctx = {
+    new_solver_ctx = {
         'is_solving': False,
         'status': f"Ready (Seed: {game_num})",
-        'path': []
+        'path': [],
+        'seed': game_num  # <-- Lưu lại seed để dùng cho nút Restart
     }
 
-    return tableaus, free_cells, foundations, solver_ctx
+    return new_tableaus, new_free_cells, new_foundations, new_solver_ctx
 
-tableaus, free_cells, foundations, solver_ctx = init_random_pysol_game()
+# first init
+tableaus, free_cells, foundations, solver_ctx = init_random_pysol_game(seed = 1)
 
 
 # UI update
@@ -114,8 +114,14 @@ dragging_cards = []
 drag_offset_x = drag_offset_y = 0
 source_type = source_index = None
 
-buttons = {"BFS": pygame.Rect(50, 720, 100, 40), "DFS": pygame.Rect(170, 720, 100, 40),
-           "UCS": pygame.Rect(290, 720, 100, 40), "A*": pygame.Rect(410, 720, 100, 40)}
+buttons = {
+    "BFS": pygame.Rect(50, 720, 100, 40),
+    "DFS": pygame.Rect(170, 720, 100, 40),
+    "UCS": pygame.Rect(290, 720, 100, 40),
+    "A*": pygame.Rect(410, 720, 100, 40),
+    "Restart": pygame.Rect(1010, 720, 120, 40),
+    "New Game": pygame.Rect(1150, 720, 120, 40)
+}
 
 
 def validate_drop(cards, dest_type, dest_idx):
@@ -172,7 +178,7 @@ while running:
             anim_start_time = current_time
 
         update_board_from_state(next_state)
-        if not solver_ctx['path']: solver_ctx['status'] = "Finished Auto-playing!"
+        if not solver_ctx['path']: solver_ctx['status'] = "Finished!"
 
 
     for event in pygame.event.get():
@@ -182,6 +188,21 @@ while running:
 
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and not solver_ctx['path']:
             btn_clicked = False
+
+            if buttons["New Game"].collidepoint(mouse_x, mouse_y):
+                solver_ctx['is_solving'] = False
+                animating = False
+                dragging_cards = []
+                tableaus, free_cells, foundations, solver_ctx = init_random_pysol_game()
+                btn_clicked = True
+
+            elif buttons["Restart"].collidepoint(mouse_x, mouse_y):
+                solver_ctx['is_solving'] = False
+                animating = False
+                dragging_cards = []
+                current_seed = solver_ctx.get('seed', 1)
+                tableaus, free_cells, foundations, solver_ctx = init_random_pysol_game(current_seed)
+                btn_clicked = True
 
             if buttons["BFS"].collidepoint(mouse_x, mouse_y):
                 if not solver_ctx['is_solving']:
@@ -290,7 +311,7 @@ while running:
         screen.blit(card_images[f"{anim_card_key[0]:02d}{anim_card_key[1]}.gif"], (curr_x, curr_y))
 
     status_surf = font.render(f"Status: {solver_ctx['status']}", True, (255, 255, 255))
-    screen.blit(status_surf, (550, 730))
+    screen.blit(status_surf, (530, 730))
 
     for name, rect in buttons.items():
         color = (255, 100, 100) if name == "BFS" and solver_ctx['is_solving'] else (

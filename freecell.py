@@ -65,7 +65,7 @@ def init_random_pysol_game(seed=None):
         'is_solving': False,
         'status': f"Ready (Seed: {game_num})",
         'path': [],
-        'seed': game_num  # <-- Lưu lại seed để dùng cho nút Restart
+        'seed': game_num
     }
 
     return new_tableaus, new_free_cells, new_foundations, new_solver_ctx

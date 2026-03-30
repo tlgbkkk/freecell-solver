@@ -1,11 +1,9 @@
 import collections
 import time
-import tracemalloc
 from logic import encode_state, decode_state, get_successors
 
 
 def run_bfs(start_tabs, start_fcs, start_founds, ctx):
-    tracemalloc.start()
     start_time = time.time()
 
     start_b = encode_state(start_tabs, start_fcs, start_founds)
@@ -19,11 +17,8 @@ def run_bfs(start_tabs, start_fcs, start_founds, ctx):
 
         if current_b[0:4] == b'\x0d\x0d\x0d\x0d':
             elapsed_time = time.time() - start_time
-            current_ram, peak_ram = tracemalloc.get_traced_memory()
-            tracemalloc.stop()
 
-            peak_ram_mb = peak_ram / (1024 * 1024)
-            states_expanded = count
+            est_ram_mb = (len(parent_map) * 156) / (1024 * 1024)
 
             path = []
             curr = current_b
@@ -35,9 +30,9 @@ def run_bfs(start_tabs, start_fcs, start_founds, ctx):
             print("\n" + "=" * 30)
             print("BFS SOLVING COMPLETED!")
             print(f"Time elapsed: {elapsed_time:.3f} seconds")
-            print(f"States expanded: {states_expanded:,}")
+            print(f"States expanded: {count:,}")
             print(f"Path length: {len(path) - 1} moves")
-            print(f"Peak RAM usage: {peak_ram_mb:.2f} MB")
+            print(f"Est. RAM usage: ~{est_ram_mb:.2f} MB")
             print("=" * 30 + "\n")
 
             ctx['path'] = path[1:]
@@ -53,11 +48,10 @@ def run_bfs(start_tabs, start_fcs, start_founds, ctx):
                 parent_map[succ_b] = current_b
                 queue.append(succ_b)
 
-        if count % 1000 == 0:
+        if count % 2000 == 0:
             ctx['status'] = f"BFS: {count:,} states..."
 
-    tracemalloc.stop()
     if ctx['is_solving']:
-        print(f"\n❌ BFS FAILED! Explored {count:,} states without finding a solution.\n")
+        print(f"\nBFS FAILED! Explored {count:,} states.\n")
         ctx['status'] = "Finished! (No Solution)"
     ctx['is_solving'] = False

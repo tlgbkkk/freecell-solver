@@ -71,7 +71,7 @@ def init_random_pysol_game(seed=None):
     return new_tableaus, new_free_cells, new_foundations, new_solver_ctx
 
 # first init
-tableaus, free_cells, foundations, solver_ctx = init_random_pysol_game(seed = 1)
+tableaus, free_cells, foundations, solver_ctx = init_random_pysol_game()
 
 
 # UI update

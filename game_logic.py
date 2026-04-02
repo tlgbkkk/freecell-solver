@@ -9,7 +9,8 @@ foundation_suits = ['s', 'h', 'd', 'c']
 
 def init_board(card_images):
     global tableaus, free_cells, foundations
-    fc_logic = Game('freecell', 2, 'ms')
+    random_seed = random.randint(1, 100000)
+    fc_logic = Game('freecell', random_seed , 'ms')
     fc_logic.deal()
     fc_logic.freecell()
 

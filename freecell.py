@@ -4,7 +4,7 @@ from config import FPS, AUTO_PLAY_DELAY
 import gui
 import game_logic
 import solver
-
+import threading
 # Init Game & Resources
 card_images = gui.load_resources()
 game_logic.init_board(card_images)
@@ -31,18 +31,41 @@ def run_solver(algo_name):
     t0 = time.time()
     
     # UCS
-    path = solver.ucs_solve(init_state) 
-    
-    elapsed = time.time() - t0
+def run_solver(algo_name):
+    global solver_status, solution_moves, auto_play_idx, auto_play_timer
 
-    if path is None:
-        solver_status = f"{algo_name}: Không tìm ra lời giải ({elapsed:.2f}s)"
-        solution_moves = []
-    else:
-        solver_status = f"{algo_name}: {len(path)} bước  |  {elapsed:.3f}s"
-        solution_moves = path
-        auto_play_idx = 0
-        auto_play_timer = 0
+    # 1. Lấy trạng thái hiện tại
+    init_state = solver.encode_state(game_logic.tableaus, game_logic.free_cells, game_logic.foundations)
+    
+    # 2. Xóa lời giải cũ và hiển thị trạng thái chờ
+    solution_moves = []
+    auto_play_idx = 0
+    solver_status = f"{algo_name}: đang tính..."
+
+    # 3. Định nghĩa hàm sẽ chạy trong Thread
+    def solver_thread_task(state, name):
+        global solver_status, solution_moves, auto_play_idx
+        t0 = time.time()
+        
+        # Gọi A* từ solver.py (đã được bạn cập nhật heuristic và logic A* mới)
+        try:
+            path = solver.astar_solve(state, W=1.2)
+            elapsed = time.time() - t0
+
+            if path is None:
+                solver_status = f"{name}: Thất bại ({elapsed:.2f}s)"
+                solution_moves = []
+            else:
+                solver_status = f"{name}: {len(path)} bước | {elapsed:.3f}s"
+                solution_moves = path
+                auto_play_idx = 0
+        except Exception as e:
+            solver_status = f"Lỗi: {str(e)}"
+
+    # 4. Tạo và chạy Thread
+    thread = threading.Thread(target=solver_thread_task, args=(init_state, algo_name))
+    thread.daemon = True  # Thread tự tắt nếu tắt game
+    thread.start()
 
 running = True
 while running:

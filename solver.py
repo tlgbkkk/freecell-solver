@@ -456,27 +456,120 @@ def dfs_solve(init):
 # ================================================================
 #  A*  (không thay đổi)
 # ================================================================
-def heuristic(state):
-    return 52 - sum(state[2])
 
-def astar_solve(init):
+def find_cycles(tabs):
+    """
+    Tìm các chu kỳ (cycles) trong tableau. 
+    Trong solver.py, lá bài là số nguyên, ta dùng _suit(x) và _rank(x) để giải mã.
+    """
+    cycles = []
+    for col in tabs:
+        for xi, x in enumerate(col):
+            for yi in range(xi + 1, len(col)):
+                y = col[yi]
+                # Nếu cùng chất và lá nằm dưới (y) có rank nhỏ hơn lá nằm trên (x)
+                if _suit(x) == _suit(y) and _rank(y) < _rank(x):
+                    cycles.append({'edges': col[xi:yi + 1]})
+    return cycles
+
+def min_edges_to_break(cycles):
+    """Tính số cạnh tối thiểu cần phá vỡ để giải quyết các chu kỳ."""
+    if not cycles: return 0
+    edge_map = {}
+
+    for i, cyc in enumerate(cycles):
+        for edge in cyc['edges']:
+            if edge not in edge_map: 
+                edge_map[edge] = []
+            edge_map[edge].append(i)
+    
+    alive_cycles = set(range(len(cycles)))
+    removed_count = 0
+    sorted_edges = sorted(edge_map.keys(), key=lambda e: len(edge_map[e]), reverse=True)
+
+    for edge in sorted_edges:
+        if not alive_cycles: break
+        hits = [c_idx for c_idx in edge_map[edge] if c_idx in alive_cycles]
+        if hits:
+            for h in hits: 
+                alive_cycles.remove(h)
+            removed_count += 1
+    
+    return removed_count
+
+def heuristic(state):
+    """
+    Hàm Heuristic = (52 - số bài trên móng) + số bước tối thiểu bẻ gãy cycle.
+    """
+    tabs, _, founds = state
+    mf = sum(founds)
+    cycles = find_cycles(tabs)
+    me = min_edges_to_break(cycles)
+
+    return (52 - mf) + me
+
+def astar_solve(init, W=1.2):
+
     if is_goal(init): return []
+    
+    init_can = canonicalize(init)
     cnt = 0
-    heap = [(heuristic(init), 0, cnt, init, [])]
-    dist = {canonicalize(init): 0}
-    n = 0
+    
+    h_start = heuristic(init)
+    # heap lưu trữ: (f_score, g_score, counter, state_can)
+    heap = [(W * h_start, 0, cnt, init_can)]
+    
+    dist = {init_can: 0}
+    closed = set()
+    
+    # Sử dụng parent_map và raw_of để traceback (tối ưu bộ nhớ giống astar.py)
+    parent_map = {init_can: None}
+    raw_of = {init_can: init}
+    
+    nodes_expanded = 0
+    
     while heap:
-        f, g, _, state, path = heapq.heappop(heap)
-        if is_goal(state): return path
-        state_can = canonicalize(state)
-        if g > dist.get(state_can, float('inf')): continue
-        n += 1
-        if n > MAX_NODES: return None
-        for move, ns, c in get_successors(state):
+        f, g, _, state_can = heapq.heappop(heap)
+        
+        # Bỏ qua nếu đã xét hoặc tìm thấy đường đi ngắn hơn trước đó
+        if state_can in closed:
+            continue
+        if g > dist.get(state_can, float('inf')):
+            continue
+            
+        state = raw_of[state_can]
+        
+        # Kiểm tra trạng thái đích
+        if is_goal(state):
+            path = []
+            cur = state_can
+            while parent_map[cur] is not None:
+                par_can, move = parent_map[cur]
+                path.append(move)
+                cur = par_can
+            path.reverse()
+            return path
+            
+        closed.add(state_can)
+        nodes_expanded += 1
+        
+        # Giới hạn số lượng nodes (chống treo máy)
+        #if nodes_expanded > MAX_NODES:
+        #    return None
+            
+
+        for move, ns, c in get_successors_ucs(state): 
             ns_can = canonicalize(ns)
-            ng = g + c
+            if ns_can in closed:
+                continue
+                
+            ng = g + c 
             if ng < dist.get(ns_can, float('inf')):
                 dist[ns_can] = ng
+                parent_map[ns_can] = (state_can, move)
+                raw_of[ns_can] = ns
                 cnt += 1
-                heapq.heappush(heap, (ng + heuristic(ns), ng, cnt, ns, path + [move]))
+
+                f_score = ng + (W * heuristic(ns))
+                heapq.heappush(heap, (f_score, ng, cnt, ns_can))
     return None

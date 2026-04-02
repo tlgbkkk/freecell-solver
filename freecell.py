@@ -10,12 +10,14 @@ from bfs import run_bfs
 # config
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PICS_DIR = os.path.join(BASE_DIR, "pics")
+MUSIC_PATH = os.path.join(BASE_DIR, "Chow Yun Fat-God of Gamblers OST.mp3")
 WIDTH, HEIGHT = 1300, 800
 FPS = 60
 BG_COLOR = (20, 100, 20)
 
 pygame.init()
 pygame.font.init()
+pygame.mixer.init()
 font = pygame.font.SysFont('Arial', 20, bold=True)
 
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
@@ -36,6 +38,13 @@ for img_name in required_images:
         placeholder = pygame.Surface((72, 96))
         placeholder.fill((200, 0, 0))
         card_images[img_name] = placeholder
+
+try:
+    pygame.mixer.music.load(MUSIC_PATH)
+    pygame.mixer.music.set_volume(0.2)
+    pygame.mixer.music.play(-1)
+except pygame.error:
+    print("Không tìm thấy file nhạc, game sẽ chạy không nhạc!")
 
 
 def make_card(rank, suit):

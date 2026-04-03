@@ -1,69 +1,106 @@
-"""
-FreeCell Solver — solver.py
-============================
-Bốn thuật toán: BFS, DFS, UCS, A*
-
-Nguồn gốc:
-  BFS  — parent_map thay lưu path trong queue (từ bfs.py)
-  DFS  — priority ordering cho children (từ dfs.py)
-  UCS  — Dijkstra 5 mức cost + pruning A/B/C
-  A*   — Weighted W=1.2 + heuristic cycle detection (từ heuristics.py + astar.py)
-
-Tất cả dùng chung: int encoding, canonicalize, _apply, is_goal.
-"""
-
+import time
 import heapq
+import os
+import platform
 from collections import deque
 from config import MAX_NODES, SUIT_ORDER
+
+# Thử import psutil cho Windows
+try:
+    import psutil
+
+    HAS_PSUTIL = True
+except ImportError:
+    HAS_PSUTIL = False
 
 # ================================================================
 #  HẰNG SỐ ĐIỀU CHỈNH
 # ================================================================
 
-# UCS: bảng chi phí — chỉnh ở đây để thay đổi hành vi
 MOVE_COSTS = {
-    'foundation'   : 0,   # lên móng      — miễn phí
-    'build_multi'  : 1,   # tab→tab ≥2 bài vào cột có bài
-    'normal'       : 2,   # di chuyển bình thường
-    'to_empty_col' : 3,   # đích là cột trống
-    'to_freecell'  : 4,   # tab→FC — đắt nhất
+    'foundation': 0,
+    'build_multi': 1,
+    'normal': 2,
+    'to_empty_col': 3,
+    'to_freecell': 4,
 }
 
-# A*: W > 1 cho phép lời giải dài hơn tối ưu tối đa W lần,
-# đổi lại tốc độ tìm kiếm nhanh hơn đáng kể
 ASTAR_WEIGHT = 1.2
 
 
 # ================================================================
-#  MÃ HÓA TRẠNG THÁI  — dùng chung cho mọi thuật toán
+#  ENCODE STATE
 # ================================================================
 
 def card_to_int(card_dict):
-    """Dict bài → số nguyên 0–51.  suit*13 + (rank-1)."""
-    s = SUIT_ORDER.index(card_dict['suit'])
-    return s * 13 + (card_dict['rank'] - 1)
+    if isinstance(card_dict, dict):
+        s = SUIT_ORDER.index(card_dict['suit'])
+        return s * 13 + (card_dict['rank'] - 1)
+    elif isinstance(card_dict, tuple):
+        s = SUIT_ORDER.index(card_dict[1])
+        return s * 13 + (card_dict[0] - 1)
+    return card_dict
+
 
 def encode_state(tabs, fcs, founds):
-    """Snapshot bàn chơi thành tuple hashable."""
     t = tuple(tuple(card_to_int(c) for c in col) for col in tabs)
     f = tuple(card_to_int(c) if c else -1 for c in fcs)
-    d = tuple(len(col) for col in founds)
+
+    parsed_founds = []
+    for pile in founds:
+        if isinstance(pile, int):
+            parsed_founds.append(pile)
+        elif isinstance(pile, (list, tuple)):
+            parsed_founds.append(len(pile))
+        else:
+            parsed_founds.append(0)
+
+    d = tuple(parsed_founds)
     return (t, f, d)
+
 
 def is_goal(state):
     return all(d == 13 for d in state[2])
 
+
 def canonicalize(state):
-    """Chuẩn hóa BFS/DFS/A*: sort tableau + freecell."""
     t, f, d = state
     return (tuple(sorted(t)), tuple(sorted(f)), d)
 
+
 def canonicalize_ucs(state):
-    """Chuẩn hóa mạnh hơn cho UCS: phân biệt cột trống vs có bài."""
     t, f, d = state
     sorted_t = tuple(sorted(t, key=lambda col: (len(col) == 0, col)))
     sorted_f = tuple(sorted(f))
     return (sorted_t, sorted_f, d)
+
+
+# ----- TỐI ƯU RAM CHO BFS -----
+def encode_state_to_bytes(state, sort_cols=True):
+    tabs, fcs, founds = state
+    b_founds = bytes(founds)
+    fc_vals = [c if c != -1 else 255 for c in fcs]
+    b_fcs = bytes(sorted(fc_vals) if sort_cols else fc_vals)
+
+    if sort_cols:
+        tab_b = [bytes(col) for col in tabs if col]
+        tab_b.sort()
+    else:
+        tab_b = [bytes(col) for col in tabs]
+
+    return b_founds + b_fcs + (b'\xff'.join(tab_b) if tab_b else b'')
+
+
+def decode_state_from_bytes(b_state):
+    founds = tuple(b_state[0:4])
+    fcs = tuple((val if val != 255 else -1) for val in b_state[4:8])
+    tabs = []
+    if len(b_state) > 8:
+        for b_col in b_state[8:].split(b'\xff'):
+            tabs.append(tuple(b_col))
+    while len(tabs) < 8:
+        tabs.append(())
+    return (tuple(tabs), fcs, founds)
 
 
 # ================================================================
@@ -71,18 +108,22 @@ def canonicalize_ucs(state):
 # ================================================================
 
 def _suit(n):  return n // 13
+
+
 def _rank(n):  return n % 13 + 1
-def _black(n): return _suit(n) in (0, 3)   # s=0, c=3 đen; h=1, d=2 đỏ
+
+
+def _black(n): return _suit(n) in (0, 3)
+
 
 def _max_move(fcs, tabs, to_empty=False):
     ef = sum(1 for c in fcs if c == -1)
     ec = sum(1 for col in tabs if not col)
-    if to_empty and ec > 0:
-        ec -= 1
+    if to_empty and ec > 0: ec -= 1
     return (1 + ef) * (2 ** ec)
 
+
 def is_safe_to_foundation(card_int, founds):
-    """Bài có thể lên móng vĩnh viễn mà không cần dùng làm bước đệm."""
     r = _rank(card_int)
     if r <= 2: return True
     s = _suit(card_int)
@@ -91,27 +132,29 @@ def is_safe_to_foundation(card_int, founds):
     else:
         return founds[0] >= r - 1 and founds[3] >= r - 1
 
+
 def _apply(tabs, fcs, founds, move):
-    """Tạo bản sao state và áp dụng một nước đi."""
-    tabs   = [list(c) for c in tabs]
-    fcs    = list(fcs)
+    tabs = [list(c) for c in tabs];
+    fcs = list(fcs);
     founds = list(founds)
     mt = move[0]
     if mt == 0:
-        _, ci, si = move;     founds[si] += 1; tabs[ci].pop()
+        _, ci, si = move; founds[si] += 1; tabs[ci].pop()
     elif mt == 1:
-        _, fi, si = move;     founds[si] += 1; fcs[fi] = -1
+        _, fi, si = move; founds[si] += 1; fcs[fi] = -1
     elif mt == 2:
-        _, ci, fi = move;     fcs[fi] = tabs[ci][-1]; tabs[ci].pop()
+        _, ci, fi = move; fcs[fi] = tabs[ci][-1]; tabs[ci].pop()
     elif mt == 3:
-        _, fi, ci = move;     tabs[ci].append(fcs[fi]); fcs[fi] = -1
+        _, fi, ci = move; tabs[ci].append(fcs[fi]); fcs[fi] = -1
     elif mt == 4:
         _, sc, dc, n = move
-        moved = tabs[sc][-n:]; tabs[sc] = tabs[sc][:-n]; tabs[dc].extend(moved)
+        moved = tabs[sc][-n:];
+        tabs[sc] = tabs[sc][:-n];
+        tabs[dc].extend(moved)
     return (tuple(tuple(c) for c in tabs), tuple(fcs), tuple(founds))
 
+
 def _reconstruct(parent_map, goal_can):
-    """Đi ngược parent_map để lấy danh sách nước đi."""
     path = []
     cur = goal_can
     while parent_map[cur] is not None:
@@ -123,49 +166,52 @@ def _reconstruct(parent_map, goal_can):
 
 
 # ================================================================
-#  SUCCESSOR CHUNG  — BFS và A*
+#  SUCCESSORS (CHO BFS, DFS, UCS)
 # ================================================================
 
 def get_successors(state):
-    """
-    Sinh mọi nước đi hợp lệ theo thứ tự:
-    1. Safe automove → trả ngay (bắt buộc)
-    2. Lên móng không safe
-    3. Tab → freecell
-    4. FC → tab
-    5. Tab → tab (chuỗi)
-    """
+    """Hàm kế tiếp cơ bản, chi phí luôn là 1."""
     t_enc, f_enc, d_enc = state
-    tabs = list(t_enc); fcs = list(f_enc); founds = list(d_enc)
+    tabs = list(t_enc);
+    fcs = list(f_enc);
+    founds = list(d_enc)
     results = []
 
     for ci, col in enumerate(tabs):
         if not col: continue
-        card = col[-1]; s, r = _suit(card), _rank(card)
+        card = col[-1];
+        s, r = _suit(card), _rank(card)
         if founds[s] == r - 1 and is_safe_to_foundation(card, founds):
-            m = (0, ci, s); return [(m, _apply(tabs, fcs, founds, m), 1)]
+            m = (0, ci, s);
+            return [(m, _apply(tabs, fcs, founds, m), 1)]
     for fi, card in enumerate(fcs):
         if card == -1: continue
         s, r = _suit(card), _rank(card)
         if founds[s] == r - 1 and is_safe_to_foundation(card, founds):
-            m = (1, fi, s); return [(m, _apply(tabs, fcs, founds, m), 1)]
+            m = (1, fi, s);
+            return [(m, _apply(tabs, fcs, founds, m), 1)]
 
     for ci, col in enumerate(tabs):
         if not col: continue
-        card = col[-1]; s, r = _suit(card), _rank(card)
+        card = col[-1];
+        s, r = _suit(card), _rank(card)
         if founds[s] == r - 1 and not is_safe_to_foundation(card, founds):
-            m = (0, ci, s); results.append((m, _apply(tabs, fcs, founds, m), 1))
+            m = (0, ci, s);
+            results.append((m, _apply(tabs, fcs, founds, m), 1))
     for fi, card in enumerate(fcs):
         if card == -1: continue
         s, r = _suit(card), _rank(card)
         if founds[s] == r - 1 and not is_safe_to_foundation(card, founds):
-            m = (1, fi, s); results.append((m, _apply(tabs, fcs, founds, m), 1))
+            m = (1, fi, s);
+            results.append((m, _apply(tabs, fcs, founds, m), 1))
 
     for ci, col in enumerate(tabs):
         if not col: continue
         for fi, fc in enumerate(fcs):
             if fc == -1:
-                m = (2, ci, fi); results.append((m, _apply(tabs, fcs, founds, m), 1)); break
+                m = (2, ci, fi);
+                results.append((m, _apply(tabs, fcs, founds, m), 1));
+                break
 
     for fi, card in enumerate(fcs):
         if card == -1: continue
@@ -175,20 +221,26 @@ def get_successors(state):
             if col:
                 top = col[-1]
                 if _black(top) != bk and _rank(top) == r + 1:
-                    m = (3, fi, ci); results.append((m, _apply(tabs, fcs, founds, m), 1))
+                    m = (3, fi, ci);
+                    results.append((m, _apply(tabs, fcs, founds, m), 1))
             elif not empty_seen:
-                m = (3, fi, ci); results.append((m, _apply(tabs, fcs, founds, m), 1))
+                m = (3, fi, ci);
+                results.append((m, _apply(tabs, fcs, founds, m), 1))
                 empty_seen = True
 
     for sc, src_col in enumerate(tabs):
         if not src_col: continue
         seq_len = 1
         while seq_len < len(src_col):
-            a = src_col[-(seq_len+1)]; b = src_col[-seq_len]
-            if _black(a) != _black(b) and _rank(a) == _rank(b) + 1: seq_len += 1
-            else: break
+            a = src_col[-(seq_len + 1)];
+            b = src_col[-seq_len]
+            if _black(a) != _black(b) and _rank(a) == _rank(b) + 1:
+                seq_len += 1
+            else:
+                break
         for n in range(1, seq_len + 1):
-            top = src_col[-n]; r, bk = _rank(top), _black(top)
+            top = src_col[-n];
+            r, bk = _rank(top), _black(top)
             empty_seen = False
             for dc, dst_col in enumerate(tabs):
                 if dc == sc: continue
@@ -200,157 +252,55 @@ def get_successors(state):
                 if dst_col:
                     dt = dst_col[-1]
                     if _black(dt) == bk or _rank(dt) != r + 1: continue
-                m = (4, sc, dc, n); results.append((m, _apply(tabs, fcs, founds, m), 1))
-
+                m = (4, sc, dc, n);
+                results.append((m, _apply(tabs, fcs, founds, m), 1))
     return results
 
 
-# ================================================================
-#  SUCCESSOR CHO DFS  — priority ordering từ dfs.py
-# ================================================================
-
 def get_successors_dfs(state):
-    """
-    Sinh successor với điểm ưu tiên (từ dfs.py):
-      10 — tab → cột trống   (giải phóng tài nguyên quý)
-       8 — fc  → tab         (hạ bài đang chặn FC)
-     5+n — tab → tab (n bài) (xây chuỗi; dài hơn = tốt hơn)
-       6 — lên móng không safe
-       1 — tab → freecell    (tốn ô chờ)
-
-    Trả về list sắp từ THẤP → CAO priority.
-    DFS pop từ cuối stack → phần tử ưu tiên cao nhất được duyệt trước.
-    """
-    t_enc, f_enc, d_enc = state
-    tabs = list(t_enc); fcs = list(f_enc); founds = list(d_enc)
-
-    for ci, col in enumerate(tabs):
-        if not col: continue
-        card = col[-1]; s, r = _suit(card), _rank(card)
-        if founds[s] == r - 1 and is_safe_to_foundation(card, founds):
-            m = (0, ci, s); return [(m, _apply(tabs, fcs, founds, m), 1)]
-    for fi, card in enumerate(fcs):
-        if card == -1: continue
-        s, r = _suit(card), _rank(card)
-        if founds[s] == r - 1 and is_safe_to_foundation(card, founds):
-            m = (1, fi, s); return [(m, _apply(tabs, fcs, founds, m), 1)]
-
-    ef  = sum(1 for c in fcs if c == -1)
-    ec  = sum(1 for col in tabs if not col)
-    scored = []   # [(priority, move, next_state)]
-
-    # Tab → tab
-    for sc, src_col in enumerate(tabs):
-        if not src_col: continue
-        seq_len = 1
-        while seq_len < len(src_col):
-            a = src_col[-(seq_len+1)]; b = src_col[-seq_len]
-            if _black(a) != _black(b) and _rank(a) == _rank(b) + 1: seq_len += 1
-            else: break
-
-        for n in range(1, seq_len + 1):
-            top = src_col[-n]; r, bk = _rank(top), _black(top)
-            empty_seen = False
-            for dc, dst_col in enumerate(tabs):
-                if dc == sc: continue
-                to_empty = not dst_col
-                if to_empty:
-                    if empty_seen: continue
-                    empty_seen = True
-                    max_to_empty = (1 + ef) * (2 ** max(0, ec - 1))
-                    if n > max_to_empty: continue
-                    m = (4, sc, dc, n)
-                    scored.append((10, m, _apply(tabs, fcs, founds, m)))
-                else:
-                    dt = dst_col[-1]
-                    if _black(dt) == bk or _rank(dt) != r + 1: continue
-                    if n > _max_move(fcs, tabs, to_empty=False): continue
-                    m = (4, sc, dc, n)
-                    scored.append((5 + n, m, _apply(tabs, fcs, founds, m)))
-
-    # FC → tab: priority 8
-    for fi, card in enumerate(fcs):
-        if card == -1: continue
-        r, bk = _rank(card), _black(card)
-        empty_seen = False
-        for ci, col in enumerate(tabs):
-            if col:
-                top = col[-1]
-                if _black(top) != bk and _rank(top) == r + 1:
-                    m = (3, fi, ci)
-                    scored.append((8, m, _apply(tabs, fcs, founds, m)))
-            elif not empty_seen:
-                m = (3, fi, ci)
-                scored.append((8, m, _apply(tabs, fcs, founds, m)))
-                empty_seen = True
-
-    # Lên móng không safe: priority 6
-    for ci, col in enumerate(tabs):
-        if not col: continue
-        card = col[-1]; s, r = _suit(card), _rank(card)
-        if founds[s] == r - 1 and not is_safe_to_foundation(card, founds):
-            m = (0, ci, s)
-            scored.append((6, m, _apply(tabs, fcs, founds, m)))
-    for fi, card in enumerate(fcs):
-        if card == -1: continue
-        s, r = _suit(card), _rank(card)
-        if founds[s] == r - 1 and not is_safe_to_foundation(card, founds):
-            m = (1, fi, s)
-            scored.append((6, m, _apply(tabs, fcs, founds, m)))
-
-    # Tab → freecell: priority 1
-    if ef > 0:
-        fc_slot = next(fi for fi, fc in enumerate(fcs) if fc == -1)
-        for ci, col in enumerate(tabs):
-            if not col: continue
-            m = (2, ci, fc_slot)
-            scored.append((1, m, _apply(tabs, fcs, founds, m)))
-
-    scored.sort(key=lambda x: x[0])
-    return [(m, ns, 1) for _, m, ns in scored]
+    return reversed(get_successors(state))
 
 
 # ================================================================
-#  SUCCESSOR CHO UCS  — cost 5 mức + pruning A/B/C
+#  SUCCESSORS VÀ PRUNING DÀNH RIÊNG CHO A*
 # ================================================================
 
-def _ucs_cost(move, to_empty_col, n_cards):
+def _astar_cost(move, to_empty_col, n_cards):
     mt = move[0]
-    if mt in (0, 1):             return MOVE_COSTS['foundation']
-    if mt == 2:                  return MOVE_COSTS['to_freecell']
-    if to_empty_col:             return MOVE_COSTS['to_empty_col']
+    if mt in (0, 1): return MOVE_COSTS['foundation']
+    if mt == 2: return MOVE_COSTS['to_freecell']
+    if to_empty_col: return MOVE_COSTS['to_empty_col']
     if mt == 4 and n_cards >= 2: return MOVE_COSTS['build_multi']
     return MOVE_COSTS['normal']
 
-def get_successors_ucs(state, last_move=None):
-    """
-    Successor riêng cho UCS:
-    - Mỗi nước mang cost từ MOVE_COSTS
-    - Pruning A: không đảo ngược nước vừa đi
-    - Pruning B: không vào FC nếu bài đã có chỗ trên tableau
-    - Pruning C: không dời đơn lẻ sang cột trống khi còn FC + cột trống khác
-    """
+
+def get_successors_advanced(state, last_move=None):
+    """Hàm nâng cao có Pruning A, B, C dành độc quyền cho A*."""
     t_enc, f_enc, d_enc = state
-    tabs = list(t_enc); fcs = list(f_enc); founds = list(d_enc)
+    tabs = list(t_enc);
+    fcs = list(f_enc);
+    founds = list(d_enc)
     results = []
 
     no_fc_to_tab_fi = -1
     no_tab_to_fc_ci = -1
     if last_move is not None:
         mt = last_move[0]
-        if mt == 2: no_fc_to_tab_fi = last_move[2]
-        elif mt == 3: no_tab_to_fc_ci = last_move[2]
+        if mt == 2:
+            no_fc_to_tab_fi = last_move[2]
+        elif mt == 3:
+            no_tab_to_fc_ci = last_move[2]
 
     can_place_on_tab = set()
     for ci_src, col_src in enumerate(tabs):
         if not col_src: continue
-        card = col_src[-1]; r, bk = _rank(card), _black(card)
+        card = col_src[-1];
+        r, bk = _rank(card), _black(card)
         for ci_dst, col_dst in enumerate(tabs):
             if ci_dst == ci_src: continue
             if col_dst:
                 dt = col_dst[-1]
-                if _black(dt) != bk and _rank(dt) == r + 1:
-                    can_place_on_tab.add(card)
+                if _black(dt) != bk and _rank(dt) == r + 1: can_place_on_tab.add(card)
             else:
                 can_place_on_tab.add(card)
 
@@ -359,16 +309,16 @@ def get_successors_ucs(state, last_move=None):
 
     for ci, col in enumerate(tabs):
         if not col: continue
-        card = col[-1]; s, r = _suit(card), _rank(card)
+        card = col[-1];
+        s, r = _suit(card), _rank(card)
         if founds[s] == r - 1:
-            m = (0, ci, s)
+            m = (0, ci, s);
             results.append((m, _apply(tabs, fcs, founds, m), MOVE_COSTS['foundation']))
-
     for fi, card in enumerate(fcs):
         if card == -1: continue
         s, r = _suit(card), _rank(card)
         if founds[s] == r - 1:
-            m = (1, fi, s)
+            m = (1, fi, s);
             results.append((m, _apply(tabs, fcs, founds, m), MOVE_COSTS['foundation']))
 
     fc_slot = next((fi for fi, fc in enumerate(fcs) if fc == -1), None)
@@ -378,7 +328,7 @@ def get_successors_ucs(state, last_move=None):
             if ci == no_tab_to_fc_ci: continue
             card = col[-1]
             if card in can_place_on_tab: continue
-            m = (2, ci, fc_slot)
+            m = (2, ci, fc_slot);
             results.append((m, _apply(tabs, fcs, founds, m), MOVE_COSTS['to_freecell']))
 
     for fi, card in enumerate(fcs):
@@ -390,22 +340,28 @@ def get_successors_ucs(state, last_move=None):
             if col:
                 top = col[-1]
                 if _black(top) != bk and _rank(top) == r + 1:
-                    m = (3, fi, ci)
-                    results.append((m, _apply(tabs, fcs, founds, m), _ucs_cost(m, False, 1)))
-            elif not local_empty:
-                m = (3, fi, ci)
-                results.append((m, _apply(tabs, fcs, founds, m), _ucs_cost(m, True, 1)))
-                local_empty = True
+                    m = (3, fi, ci);
+                    results.append((m, _apply(tabs, fcs, founds, m), _astar_cost(m, False, 1)))
+            else:
+                if not local_empty:
+                    m = (3, fi, ci);
+                    results.append((m, _apply(tabs, fcs, founds, m), _astar_cost(m, True, 1)))
+                    local_empty = True
 
     for sc, src_col in enumerate(tabs):
         if not src_col: continue
         seq_len = 1
         while seq_len < len(src_col):
-            a = src_col[-(seq_len+1)]; b = src_col[-seq_len]
-            if _black(a) != _black(b) and _rank(a) == _rank(b) + 1: seq_len += 1
-            else: break
+            a = src_col[-(seq_len + 1)];
+            b = src_col[-seq_len]
+            if _black(a) != _black(b) and _rank(a) == _rank(b) + 1:
+                seq_len += 1
+            else:
+                break
+
         for n in range(1, seq_len + 1):
-            top = src_col[-n]; r, bk = _rank(top), _black(top)
+            top = src_col[-n];
+            r, bk = _rank(top), _black(top)
             empty_seen = False
             for dc, dst_col in enumerate(tabs):
                 if dc == sc: continue
@@ -418,177 +374,121 @@ def get_successors_ucs(state, last_move=None):
                 if dst_col:
                     dt = dst_col[-1]
                     if _black(dt) == bk or _rank(dt) != r + 1: continue
-                m = (4, sc, dc, n)
-                results.append((m, _apply(tabs, fcs, founds, m), _ucs_cost(m, to_empty, n)))
+                m = (4, sc, dc, n);
+                results.append((m, _apply(tabs, fcs, founds, m), _astar_cost(m, to_empty, n)))
 
     return results
 
 
 # ================================================================
-#  HEURISTIC CHO A*  — ported từ heuristics.py (bug fixed)
+#  HÀM HEURISTIC THÔNG MINH CHO A*
 # ================================================================
 
-def _find_cycles(tabs):
-    """
-    Phát hiện bài cùng chất bị chôn vùi nhau trong cùng một cột.
-
-    Ví dụ: cột [7♠, K♣, 3♠] — 7♠ ở sâu hơn, 3♠ ở trên, cùng chất ♠,
-    rank(3♠) < rank(7♠) → 3♠ chặn 7♠ lên móng → cần ít nhất 1 nước đi thêm.
-
-    (Ported từ heuristics.py sang int encoding)
-    """
+def find_cycles(tabs):
     cycles = []
     for col in tabs:
-        for xi in range(len(col)):
-            x = col[xi]                          # bài ở sâu (đáy)
+        for xi, x in enumerate(col):
             for yi in range(xi + 1, len(col)):
-                y = col[yi]                      # bài gần top
+                y = col[yi]
                 if _suit(x) == _suit(y) and _rank(y) < _rank(x):
-                    cycles.append(col[xi:yi + 1])
+                    cycles.append({'edges': col[xi:yi + 1]})
     return cycles
 
-def _min_breaks(cycles):
-    """
-    Greedy set cover: số bài tối thiểu cần dỡ để phá vỡ mọi cycle.
 
-    Bug fix so với heuristics.py gốc: biến vòng lặp là 'egde' (typo)
-    nhưng body dùng 'edge' → NameError tiềm ẩn. Đã sửa thành 'card'.
-    """
+def min_edges_to_break(cycles):
     if not cycles: return 0
     edge_map = {}
     for i, cyc in enumerate(cycles):
-        for card in cyc:
-            if card not in edge_map:
-                edge_map[card] = []
-            edge_map[card].append(i)
+        for edge in cyc['edges']:
+            if edge not in edge_map: edge_map[edge] = []
+            edge_map[edge].append(i)
 
-    alive   = set(range(len(cycles)))
-    removed = 0
-    for card in sorted(edge_map, key=lambda c: len(edge_map[c]), reverse=True):
-        if not alive: break
-        hits = [i for i in edge_map[card] if i in alive]
+    alive_cycles = set(range(len(cycles)))
+    removed_count = 0
+    sorted_edges = sorted(edge_map.keys(), key=lambda e: len(edge_map[e]), reverse=True)
+
+    for edge in sorted_edges:
+        if not alive_cycles: break
+        hits = [c_idx for c_idx in edge_map[edge] if c_idx in alive_cycles]
         if hits:
-            for h in hits: alive.remove(h)
-            removed += 1
-    return removed
+            for h in hits: alive_cycles.remove(h)
+            removed_count += 1
+    return removed_count
+
 
 def heuristic(state):
-    """
-    h(n) = (bài chưa lên móng) + (số cycle cần phá).
-
-    Admissible: mỗi bài cần ≥1 nước đi, mỗi cycle cần ≥1 nước đi thêm.
-    Mạnh hơn h = 52 - sum(founds) — tính đến chôn vùi cùng chất.
-    (Ported từ heuristics.py + compute_heuristics trong astar.py)
-    """
-    t_enc, _, d_enc = state
-    base    = 52 - sum(d_enc)
-    cycles  = _find_cycles(t_enc)
-    penalty = _min_breaks(cycles)
-    return base + penalty
+    tabs, _, d_enc = state
+    mf = sum(d_enc)
+    cycles = find_cycles(tabs)
+    me = min_edges_to_break(cycles)
+    return (52 - mf) + me
 
 
 # ================================================================
-#  BFS — parent_map từ bfs.py, không lưu path trong queue
+#  CÁC THUẬT TOÁN TÌM KIẾM
 # ================================================================
 
-def bfs_solve(init):
-    """
-    BFS tìm đường ngắn nhất theo số bước.
-    Dùng parent_map thay lưu list path tại mỗi node trong queue.
-    Tiết kiệm RAM: O(n) thay O(n × depth).
-    """
-    if is_goal(init): return []
-
-    init_can   = canonicalize(init)
-    q          = deque([init_can])
-    seen       = {init_can}
-    parent_map = {init_can: None}
-    raw_of     = {init_can: init}
+def bfs_solve(raw_init):
+    init_raw_b = encode_state_to_bytes(raw_init, sort_cols=False)
+    init_can_b = encode_state_to_bytes(raw_init, sort_cols=True)
+    q = deque([(init_raw_b, init_can_b)])
+    seen = {init_can_b}
+    parent_map = {init_can_b: None}
     n = 0
 
     while q:
-        state_can = q.popleft()
-        state     = raw_of[state_can]
+        raw_b, can_b = q.popleft()
         n += 1
-        if n > MAX_NODES: return None
+        if n % 5000 == 0: print(f"BFS: Đã duyệt {n:,} trạng thái...")
+        if n > MAX_NODES: return None, n, len(parent_map)
+        state = decode_state_from_bytes(raw_b)
+        if is_goal(state): return _reconstruct(parent_map, can_b), n, len(parent_map)
 
         for move, ns, _ in get_successors(state):
-            ns_can = canonicalize(ns)
-            if ns_can in seen: continue
-            seen.add(ns_can)
-            parent_map[ns_can] = (state_can, move)
-            raw_of[ns_can]     = ns
-
-            if is_goal(ns):
-                return _reconstruct(parent_map, ns_can)
-
-            q.append(ns_can)
-
-    return None
+            ns_can_b = encode_state_to_bytes(ns, sort_cols=True)
+            if ns_can_b not in seen:
+                seen.add(ns_can_b)
+                parent_map[ns_can_b] = (can_b, move)
+                ns_raw_b = encode_state_to_bytes(ns, sort_cols=False)
+                q.append((ns_raw_b, ns_can_b))
+    return None, n, len(parent_map)
 
 
-# ================================================================
-#  DFS — priority ordering từ dfs.py + parent_map
-# ================================================================
-
-def dfs_solve(init):
-    """
-    DFS với priority ordering children từ dfs.py.
-    Ưu tiên: vào cột trống (10) > hạ FC (8) > xây chuỗi (5+n) >
-             lên móng không safe (6) > tab→FC (1).
-    Dùng parent_map thay lưu path trong stack.
-    """
-    if is_goal(init): return []
-
-    init_can   = canonicalize(init)
-    stack      = [init_can]
-    seen       = {init_can}
+def dfs_solve(raw_init):
+    init_can = canonicalize(raw_init)
+    stack = [(raw_init, init_can)]
+    seen = {init_can}
     parent_map = {init_can: None}
-    raw_of     = {init_can: init}
     n = 0
 
     while stack:
-        state_can = stack.pop()
-        state     = raw_of[state_can]
+        state, state_can = stack.pop()
         n += 1
-        if n > MAX_NODES: return None
+        if n % 5000 == 0: print(f"DFS: Đã duyệt {n:,} trạng thái...")
+        if n > MAX_NODES: return None, n, len(parent_map)
+        if is_goal(state): return _reconstruct(parent_map, state_can), n, len(parent_map)
 
-        if is_goal(state):
-            return _reconstruct(parent_map, state_can)
-
-        # Sorted thấp→cao: stack LIFO → pop cao trước → duyệt đúng thứ tự ưu tiên
         for move, ns, _ in get_successors_dfs(state):
             ns_can = canonicalize(ns)
-            if ns_can in seen: continue
-            seen.add(ns_can)
-            parent_map[ns_can] = (state_can, move)
-            raw_of[ns_can]     = ns
-            stack.append(ns_can)
-
-    return None
+            if ns_can not in seen:
+                seen.add(ns_can)
+                parent_map[ns_can] = (state_can, move)
+                stack.append((ns, ns_can))
+    return None, n, len(parent_map)
 
 
-# ================================================================
-#  UCS — Dijkstra 5 mức cost + pruning A/B/C + parent_map
-# ================================================================
+def ucs_solve(raw_init):
+    """UCS: Dijkstra 5 mức cost + pruning A/B/C."""
+    init_can = canonicalize_ucs(raw_init)
+    cnt = 0
+    heap = [(0, cnt, init_can)]
 
-def ucs_solve(init):
-    """
-    Uniform Cost Search với MOVE_COSTS 5 mức.
-    Tìm đường tối ưu theo tổng chi phí (ít nước đi "đắt" nhất).
-    heap: (g, counter, state_can) — không lưu path hay raw state trong heap.
-    """
-    if is_goal(init): return []
-
-    init_can   = canonicalize_ucs(init)
-    cnt        = 0
-    heap       = [(0, cnt, init_can)]
-    dist       = {init_can: 0}
-    closed     = set()
+    dist = {init_can: 0}
+    closed = set()
     parent_map = {init_can: None}
-    raw_of     = {init_can: init}
-    last_of    = {init_can: None}
-    nodes      = 0
+    raw_of = {init_can: raw_init}
+    last_of = {init_can: None}  # Bổ sung tracking last_move cho Pruning
+    n = 0
 
     while heap:
         g, _, state_can = heapq.heappop(heap)
@@ -597,52 +497,46 @@ def ucs_solve(init):
         if g > dist.get(state_can, float('inf')): continue
 
         state = raw_of[state_can]
-
         if is_goal(state):
-            return _reconstruct(parent_map, state_can)
+            return _reconstruct(parent_map, state_can), n, len(parent_map)
 
         closed.add(state_can)
-        nodes += 1
-        if nodes > MAX_NODES: return None
+        n += 1
 
-        for move, ns, c in get_successors_ucs(state, last_of[state_can]):
+        if n % 5000 == 0: print(f"UCS: Đã duyệt {n:,} trạng thái...")
+        if n > MAX_NODES: return None, n, len(parent_map)
+
+        last_move = last_of[state_can]
+
+        for move, ns, c in get_successors_advanced(state, last_move):
             ns_can = canonicalize_ucs(ns)
             if ns_can in closed: continue
+
             ng = g + c
             if ng < dist.get(ns_can, float('inf')):
-                dist[ns_can]       = ng
+                dist[ns_can] = ng
                 parent_map[ns_can] = (state_can, move)
-                raw_of[ns_can]     = ns
-                last_of[ns_can]    = move
+                raw_of[ns_can] = ns
+                last_of[ns_can] = move  # Cập nhật last_move cho node con
                 cnt += 1
                 heapq.heappush(heap, (ng, cnt, ns_can))
 
-    return None
+    return None, n, len(parent_map)
 
 
-# ================================================================
-#  A* — Weighted W=1.2 + cycle heuristic + parent_map
-# ================================================================
+def astar_solve(raw_init, W=ASTAR_WEIGHT):
+    """A* Nâng Cao: Được buff Heuristic và Pruning riêng biệt."""
+    init_can = canonicalize(raw_init)
+    cnt = 0
+    h_start = heuristic(raw_init)
 
-def astar_solve(init):
-    """
-    Weighted A* với W = ASTAR_WEIGHT (mặc định 1.2, từ astar.py).
-    f(n) = g(n) + W * h(n)
+    heap = [(W * h_start, 0, cnt, init_can)]
+    dist = {init_can: 0}
+    closed = set()
 
-    W > 1: cho phép lời giải dài hơn tối ưu tối đa W lần,
-           đổi lại heap nhỏ hơn và tìm kiếm nhanh hơn nhiều.
-    Heuristic cycle detection từ heuristics.py — mạnh hơn h = 52 - sum.
-    Dùng parent_map thay lưu path trong heap.
-    """
-    if is_goal(init): return []
-
-    init_can   = canonicalize(init)
-    cnt        = 0
-    heap       = [(ASTAR_WEIGHT * heuristic(init), 0, cnt, init_can)]
-    dist       = {init_can: 0}
-    closed     = set()
     parent_map = {init_can: None}
-    raw_of     = {init_can: init}
+    raw_of = {init_can: raw_init}
+    last_of = {init_can: None}
     n = 0
 
     while heap:
@@ -654,22 +548,103 @@ def astar_solve(init):
         state = raw_of[state_can]
 
         if is_goal(state):
-            return _reconstruct(parent_map, state_can)
+            return _reconstruct(parent_map, state_can), n, len(parent_map)
 
         closed.add(state_can)
         n += 1
-        if n > MAX_NODES: return None
 
-        for move, ns, c in get_successors(state):
+        if n % 5000 == 0: print(f"A*: Đã duyệt {n:,} trạng thái...")
+        if n > MAX_NODES: return None, n, len(parent_map)
+
+        last_move = last_of[state_can]
+
+        # A* dùng hàm nâng cao để Pruning
+        for move, ns, c in get_successors_advanced(state, last_move):
             ns_can = canonicalize(ns)
             if ns_can in closed: continue
+
             ng = g + c
             if ng < dist.get(ns_can, float('inf')):
-                dist[ns_can]       = ng
+                dist[ns_can] = ng
                 parent_map[ns_can] = (state_can, move)
-                raw_of[ns_can]     = ns
+                raw_of[ns_can] = ns
+                last_of[ns_can] = move
                 cnt += 1
-                f = ng + ASTAR_WEIGHT * heuristic(ns)
-                heapq.heappush(heap, (f, ng, cnt, ns_can))
 
-    return None
+                f_score = ng + (W * heuristic(ns))
+                heapq.heappush(heap, (f_score, ng, cnt, ns_can))
+
+    return None, n, len(parent_map)
+
+
+# ================================================================
+#  HÀM GET PEAK RAM (CROSS-PLATFORM)
+# ================================================================
+
+def get_peak_ram_mb():
+    """Lấy đỉnh điểm RAM đã sử dụng từ OS (trả về MB)."""
+    if os.name == 'nt':
+        if HAS_PSUTIL:
+            process = psutil.Process(os.getpid())
+            return process.memory_info().peak_wset / (1024 * 1024)
+        return -1.0  # Báo lỗi nếu thiếu psutil trên Windows
+    else:
+        try:
+            import resource
+            usage = resource.getrusage(resource.RUSAGE_SELF)
+            peak_ram = usage.ru_maxrss
+            if platform.system() == 'Darwin':
+                return peak_ram / (1024 * 1024)  # macOS
+            else:
+                return peak_ram / 1024  # Linux
+        except Exception:
+            return -1.0
+
+
+# ================================================================
+#  HÀM RUNNER CHÍNH
+# ================================================================
+
+def run_solver(algo_name, start_tabs, start_fcs, start_founds):
+    start_time = time.time()
+
+    raw_init = encode_state(start_tabs, start_fcs, start_founds)
+
+    print(f"\n[+] Khởi chạy thuật toán: {algo_name}")
+    print("-" * 40)
+
+    if algo_name == 'BFS':
+        result = bfs_solve(raw_init)
+    elif algo_name == 'DFS':
+        result = dfs_solve(raw_init)
+    elif algo_name == 'UCS':
+        result = ucs_solve(raw_init)
+    elif algo_name == 'A*':
+        result = astar_solve(raw_init)
+    else:
+        result = (None, 0, 0)
+
+    path, count, _ = result
+    elapsed_time = time.time() - start_time
+
+    # Đo peak RAM thực tế ngay khi thuật toán vừa xong
+    peak_ram = get_peak_ram_mb()
+
+    print("\n" + "=" * 40)
+    if path is not None:
+        print(f"[{algo_name}] SOLVING COMPLETED SUCCESSFULLY!")
+        print(f"Time elapsed:  {elapsed_time:.3f} seconds")
+        print(f"States exp.:   {count:,}")
+        print(f"Path length:   {len(path)} moves")
+    else:
+        print(f"[{algo_name}] NO SOLUTION FOUND OR MEMORY LIMIT REACHED!")
+        print(f"States exp.:   {count:,}")
+
+    if peak_ram > 0:
+        print(f"Peak RAM (OS): ~{peak_ram:.2f} MB")
+    elif os.name == 'nt' and not HAS_PSUTIL:
+        print(f"Peak RAM (OS): Vui lòng cài `pip install psutil` để đo trên Windows.")
+
+    print("=" * 40 + "\n")
+
+    return path

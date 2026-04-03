@@ -2,6 +2,7 @@ import pygame
 import os
 import threading
 import random
+import json
 from pysol_cards.deal_game import Game
 from logic import (SUITS_MAP, INV_SUITS, foundation_suits, get_color,
                    get_max_movable_cards, is_valid_sequence, decode_state)
@@ -11,6 +12,7 @@ from bfs import run_bfs
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PICS_DIR = os.path.join(BASE_DIR, "pics")
 MUSIC_PATH = os.path.join(BASE_DIR, "Chow Yun Fat-God of Gamblers OST.mp3")
+SAVE_PATH = os.path.join(BASE_DIR, "savegame.json")
 WIDTH, HEIGHT = 1300, 800
 FPS = 60
 BG_COLOR = (20, 100, 20)
@@ -79,8 +81,43 @@ def init_random_pysol_game(seed=None):
 
     return new_tableaus, new_free_cells, new_foundations, new_solver_ctx
 
-tableaus, free_cells, foundations, solver_ctx = init_random_pysol_game()
+
+def init_game_auto():
+    if os.path.exists(SAVE_PATH):
+        try:
+            with open(SAVE_PATH, "r") as f:
+                data = json.load(f)
+            new_tabs = [[make_card(c[0], c[1]) for c in col] for col in data['tableaus']]
+            new_fcs = [make_card(c[0], c[1]) if c else None for c in data['free_cells']]
+            new_founds = [[make_card(c[0], c[1]) for c in f] for f in data['foundations']]
+            new_ctx = {
+                'is_solving': False,
+                'status': f"Auto-loaded! (Seed: {data.get('seed', 0)})",
+                'path': [],
+                'seed': data.get('seed', 0)
+            }
+            return new_tabs, new_fcs, new_founds, new_ctx
+        except Exception as e:
+            print(f"Lỗi đọc file save: {e}. Đang tạo game mới...")
+
+    return init_random_pysol_game()
+
+
+def save_game():
+    data = {
+        "tableaus": [[(c['rank'], c['suit']) for c in col] for col in tableaus],
+        "free_cells": [(c['rank'], c['suit']) if c else None for c in free_cells],
+        "foundations": [[(c['rank'], c['suit']) for c in f] for f in foundations],
+        "seed": solver_ctx.get('seed', 0)
+    }
+    with open(SAVE_PATH, "w") as f:
+        json.dump(data, f)
+    solver_ctx['status'] = "Game Saved!"
+
+
+tableaus, free_cells, foundations, solver_ctx = init_game_auto()
 history = []
+
 
 def update_board_from_state(b_state):
     global tableaus, free_cells, foundations
@@ -111,6 +148,7 @@ def get_layout_positions(tabs, fcs, founds):
             positions[(card[0], card[1])] = (50 + col_idx * 130, 200 + row_idx * 35)
     return positions
 
+
 animating = False
 anim_card_key, anim_start_pos, anim_end_pos = None, (0, 0), (0, 0)
 anim_start_time = 0
@@ -126,6 +164,7 @@ buttons = {
     "UCS": pygame.Rect(230, 720, 80, 40),
     "A*": pygame.Rect(320, 720, 80, 40),
     "Undo": pygame.Rect(410, 720, 80, 40),
+    "Save": pygame.Rect(500, 720, 80, 40),
     "Restart": pygame.Rect(1010, 720, 120, 40),
     "New Game": pygame.Rect(1150, 720, 120, 40)
 }
@@ -163,11 +202,21 @@ def get_current_state():
         [list(f) for f in foundations]
     )
 
+
 # main game loop
 running = True
 while running:
     current_time = pygame.time.get_ticks()
     mouse_x, mouse_y = pygame.mouse.get_pos()
+
+    is_won = sum(len(f) for f in foundations) == 52
+
+    if is_won:
+        if os.path.exists(SAVE_PATH):
+            try:
+                os.remove(SAVE_PATH)
+            except OSError:
+                pass
 
     if animating and current_time - anim_start_time >= ANIM_DURATION:
         animating, anim_card_key = False, None
@@ -228,8 +277,13 @@ while running:
                     solver_ctx['status'] = f"Undo! ({len(history)} left)"
                 btn_clicked = True
 
+            elif buttons["Save"].collidepoint(mouse_x, mouse_y):
+                if not is_won:
+                    save_game()
+                btn_clicked = True
+
             elif buttons["BFS"].collidepoint(mouse_x, mouse_y):
-                if not solver_ctx['is_solving']:
+                if not solver_ctx['is_solving'] and not is_won:
                     solver_ctx['is_solving'] = True
                     start_tabs = tuple(tuple((c['rank'], c['suit']) for c in col) for col in tableaus)
                     start_fcs = tuple((c['rank'], c['suit']) if c else None for c in free_cells)
@@ -253,40 +307,40 @@ while running:
 
             if btn_clicked: continue
 
-            # Kéo bài từ Tableau
-            for col_idx, column in enumerate(tableaus):
-                clicked_row = -1
-                for row_idx in range(len(column) - 1, -1, -1):
-                    rect_h = 96 if row_idx == len(column) - 1 else 35
-                    if pygame.Rect(50 + col_idx * 130, 200 + row_idx * 35, 72, rect_h).collidepoint(mouse_x, mouse_y):
-                        clicked_row = row_idx
+            if not is_won:
+                for col_idx, column in enumerate(tableaus):
+                    clicked_row = -1
+                    for row_idx in range(len(column) - 1, -1, -1):
+                        rect_h = 96 if row_idx == len(column) - 1 else 35
+                        if pygame.Rect(50 + col_idx * 130, 200 + row_idx * 35, 72, rect_h).collidepoint(mouse_x,
+                                                                                                        mouse_y):
+                            clicked_row = row_idx
+                            break
+
+                    if clicked_row != -1:
+                        seq = column[clicked_row:]
+                        empty_fc, empty_cols = free_cells.count(None), sum(1 for c in tableaus if not c)
+
+                        if is_valid_sequence(seq) and len(seq) <= get_max_movable_cards(empty_fc, empty_cols, True):
+                            history.append(get_current_state())
+
+                            dragging_cards = seq
+                            del tableaus[col_idx][clicked_row:]
+                            source_type, source_index = 'tableau', col_idx
+                            drag_offset_x = (50 + col_idx * 130) - mouse_x
+                            drag_offset_y = (200 + clicked_row * 35) - mouse_y
                         break
 
-                if clicked_row != -1:
-                    seq = column[clicked_row:]
-                    empty_fc, empty_cols = free_cells.count(None), sum(1 for c in tableaus if not c)
+                if not dragging_cards:
+                    for i in range(4):
+                        if free_cells[i] and pygame.Rect(50 + i * 130, 40, 72, 96).collidepoint(mouse_x, mouse_y):
+                            history.append(get_current_state())
 
-                    if is_valid_sequence(seq) and len(seq) <= get_max_movable_cards(empty_fc, empty_cols, True):
-                        history.append(get_current_state())
-
-                        dragging_cards = seq
-                        del tableaus[col_idx][clicked_row:]
-                        source_type, source_index = 'tableau', col_idx
-                        drag_offset_x = (50 + col_idx * 130) - mouse_x
-                        drag_offset_y = (200 + clicked_row * 35) - mouse_y
-                    break
-
-            # Kéo bài từ FreeCell
-            if not dragging_cards:
-                for i in range(4):
-                    if free_cells[i] and pygame.Rect(50 + i * 130, 40, 72, 96).collidepoint(mouse_x, mouse_y):
-                        history.append(get_current_state())
-
-                        dragging_cards = [free_cells[i]]
-                        free_cells[i] = None
-                        source_type, source_index = 'freecell', i
-                        drag_offset_x, drag_offset_y = (50 + i * 130) - mouse_x, 40 - mouse_y
-                        break
+                            dragging_cards = [free_cells[i]]
+                            free_cells[i] = None
+                            source_type, source_index = 'freecell', i
+                            drag_offset_x, drag_offset_y = (50 + i * 130) - mouse_x, 40 - mouse_y
+                            break
 
         elif event.type == pygame.MOUSEBUTTONUP and event.button == 1 and not solver_ctx['path']:
             if dragging_cards:
@@ -348,7 +402,7 @@ while running:
         screen.blit(card_images[f"{anim_card_key[0]:02d}{anim_card_key[1]}.gif"], (curr_x, curr_y))
 
     status_surf = font.render(f"Status: {solver_ctx['status']}", True, (255, 255, 255))
-    screen.blit(status_surf, (510, 730))
+    screen.blit(status_surf, (600, 730))
 
     for name, rect in buttons.items():
         color = (255, 100, 100) if name == "BFS" and solver_ctx['is_solving'] else (
@@ -356,6 +410,21 @@ while running:
         pygame.draw.rect(screen, color, rect, border_radius=5)
         text_surf = font.render(name, True, (0, 0, 0))
         screen.blit(text_surf, text_surf.get_rect(center=rect.center))
+
+    if is_won:
+        overlay = pygame.Surface((WIDTH, HEIGHT))
+        overlay.set_alpha(150)
+        overlay.fill((0, 0, 0))
+        screen.blit(overlay, (0, 0))
+
+        win_font_big = pygame.font.SysFont('Arial', 120, bold=True)
+        win_text = win_font_big.render("You Win!", True, (0, 255, 0))
+
+        shadow_text = win_font_big.render("You Win!", True, (0, 50, 0))
+        text_rect = win_text.get_rect(center=(WIDTH // 2, HEIGHT // 2))
+
+        screen.blit(shadow_text, (text_rect.x + 5, text_rect.y + 5))
+        screen.blit(win_text, text_rect)
 
     pygame.display.flip()
     clock.tick(FPS)

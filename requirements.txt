@@ -1,2 +1,7 @@
+<<<<<<< HEAD
 pysol-cards>=0.20
 pygame>=2.1.2
+=======
+pygame>=2.1.2
+psutil>=5.9.0
+>>>>>>> origin/final

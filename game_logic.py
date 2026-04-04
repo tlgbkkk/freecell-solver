@@ -1,54 +1,14 @@
 import random
-<<<<<<< HEAD
-from pysol_cards.deal_game import Game
-
-# Trạng thái toàn cục của bàn chơi
-=======
 import json
 import os
 from pysol_cards.deal_game import Game
 from config import SAVE_PATH
 
->>>>>>> origin/final
 tableaus = []
 free_cells = [None] * 4
 foundations = [[] for _ in range(4)]
 foundation_suits = ['s', 'h', 'd', 'c']
 
-<<<<<<< HEAD
-def init_board(card_images):
-    global tableaus, free_cells, foundations
-    random_seed = random.randint(1, 100000)
-    fc_logic = Game('freecell', random_seed , 'ms')
-    fc_logic.deal()
-    fc_logic.freecell()
-
-    tableaus = []
-    free_cells = [None] * 4
-    foundations = [[] for _ in range(4)]
-
-    def get_card_filename(card):
-        suits = ['c', 'd', 'h', 's']
-        rank = (card.rank % 13)
-        if rank == 0: rank = 13
-        return f"{rank:02d}{suits[card.suit % 4]}.gif"
-
-    for col in fc_logic.board.columns.cols:
-        column_data = []
-        for card in col:
-            filename = get_card_filename(card)
-            if filename in card_images:
-                rank = int(filename[:2])
-                suit = filename[2]
-                column_data.append({
-                    'img': card_images[filename],
-                    'name': filename,
-                    'rank': rank,
-                    'suit': suit,
-                    'color': 'red' if suit in ['d', 'h'] else 'black'
-                })
-        tableaus.append(column_data)
-=======
 history = []
 current_seed = 0
 
@@ -133,21 +93,12 @@ def restore_state(state):
 def check_win():
     return sum(len(f) for f in foundations) == 52
 
->>>>>>> origin/final
 
 def get_max_movable_cards(empty_fc, empty_cols, moving_to_empty_col=False):
     if moving_to_empty_col and empty_cols > 0:
         empty_cols -= 1
     return (1 + empty_fc) * (2 ** empty_cols)
 
-<<<<<<< HEAD
-def is_valid_sequence(cards):
-    for i in range(len(cards) - 1):
-        if cards[i]['color'] == cards[i+1]['color'] or cards[i]['rank'] != cards[i+1]['rank'] + 1:
-            return False
-    return True
-
-=======
 
 def is_valid_sequence(cards):
     for i in range(len(cards) - 1):
@@ -156,7 +107,6 @@ def is_valid_sequence(cards):
     return True
 
 
->>>>>>> origin/final
 def validate_drop(cards, dest_type, dest_idx):
     if not cards: return False
     first_card = cards[0]
@@ -181,10 +131,6 @@ def validate_drop(cards, dest_type, dest_idx):
             return first_card['color'] != target_card['color'] and first_card['rank'] == target_card['rank'] - 1
     return False
 
-<<<<<<< HEAD
-=======
-
->>>>>>> origin/final
 def execute_move(cards, dest_type, dest_idx):
     if dest_type == 'foundation':
         foundations[dest_idx].append(cards[0])
@@ -193,25 +139,6 @@ def execute_move(cards, dest_type, dest_idx):
     elif dest_type == 'tableau':
         tableaus[dest_idx].extend(cards)
 
-<<<<<<< HEAD
-def apply_ai_move(move):
-    mt = move[0]
-    if mt == 0:   # tab->found
-        _, ci, si = move
-        foundations[si].append(tableaus[ci].pop())
-    elif mt == 1: # fc->found
-        _, fi, si = move
-        foundations[si].append(free_cells[fi])
-        free_cells[fi] = None
-    elif mt == 2: # tab->fc
-        _, ci, fi = move
-        free_cells[fi] = tableaus[ci].pop()
-    elif mt == 3: # fc->tab
-        _, fi, ci = move
-        tableaus[ci].append(free_cells[fi])
-        free_cells[fi] = None
-    elif mt == 4: # tab->tab
-=======
 
 def apply_ai_move(move):
     mt = move[0]
@@ -230,7 +157,6 @@ def apply_ai_move(move):
         tableaus[ci].append(free_cells[fi])
         free_cells[fi] = None
     elif mt == 4:  # tab->tab
->>>>>>> origin/final
         _, sc, dc, n = move
         moved = tableaus[sc][-n:]
         tableaus[sc] = tableaus[sc][:-n]

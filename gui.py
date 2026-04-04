@@ -11,13 +11,6 @@ screen = pygame.display.set_mode((WIDTH, HEIGHT))
 pygame.display.set_caption("FreeCell Solver")
 clock = pygame.time.Clock()
 
-<<<<<<< HEAD
-buttons = {
-    "BFS": pygame.Rect(50,  720, 100, 40),
-    "DFS": pygame.Rect(170, 720, 100, 40),
-    "UCS": pygame.Rect(290, 720, 100, 40),
-    "A*":  pygame.Rect(410, 720, 100, 40),
-=======
 # Bổ sung các nút còn thiếu
 buttons = {
     "BFS": pygame.Rect(50, 720, 80, 40),
@@ -28,7 +21,6 @@ buttons = {
     "Save": pygame.Rect(500, 720, 80, 40),
     "Restart": pygame.Rect(810, 720, 120, 40),
     "New Game": pygame.Rect(950, 720, 120, 40)
->>>>>>> origin/final
 }
 
 def load_resources():
@@ -48,32 +40,20 @@ def load_resources():
             card_images[img_name] = placeholder
     return card_images
 
-<<<<<<< HEAD
-def draw_board(tableaus, free_cells, foundations, dragging_cards, mouse_x, mouse_y, drag_offset_x, drag_offset_y, card_images, solver_status, auto_play_idx, total_moves):
-=======
 def draw_board(tableaus, free_cells, foundations, dragging_cards, mouse_x, mouse_y, drag_offset_x, drag_offset_y, card_images, solver_status, auto_play_idx, total_moves, is_won=False):
->>>>>>> origin/final
     screen.fill(BG_COLOR)
 
     # Free cells
     for i in range(4):
         screen.blit(card_images["shade.gif"], (50 + i * 130, 40))
-<<<<<<< HEAD
-        if free_cells[i]: screen.blit(free_cells[i]['img'], (50 + i * 130, 40))
-=======
         if free_cells[i] and free_cells[i] not in dragging_cards:
             screen.blit(free_cells[i]['img'], (50 + i * 130, 40))
->>>>>>> origin/final
 
     # Foundations
     for i in range(4):
         screen.blit(card_images[f"bottom{i}.gif"], (570 + i * 130, 40))
-<<<<<<< HEAD
-        if foundations[i]: screen.blit(foundations[i][-1]['img'], (570 + i * 130, 40))
-=======
         if foundations[i]:
             screen.blit(foundations[i][-1]['img'], (570 + i * 130, 40))
->>>>>>> origin/final
 
     # Tableau
     for col_idx, col_cards in enumerate(tableaus):
@@ -85,18 +65,6 @@ def draw_board(tableaus, free_cells, foundations, dragging_cards, mouse_x, mouse
         for i, card_info in enumerate(dragging_cards):
             screen.blit(card_info['img'], (mouse_x + drag_offset_x, mouse_y + drag_offset_y + i * 35))
 
-<<<<<<< HEAD
-    # Buttons
-    for name, rect in buttons.items():
-        hover = rect.collidepoint(mouse_x, mouse_y)
-        bg    = (160, 200, 255) if hover else (210, 228, 255)
-        pygame.draw.rect(screen, bg, rect, border_radius=6)
-        pygame.draw.rect(screen, (60, 100, 180), rect, 2, border_radius=6)
-        ts = font.render(name, True, (20, 20, 80))
-        screen.blit(ts, ts.get_rect(center=rect.center))
-
-=======
->>>>>>> origin/final
     # Status bar background
     pygame.draw.rect(screen, (10, 60, 10), pygame.Rect(40, 766, WIDTH - 80, 26), border_radius=4)
     if solver_status:
@@ -109,8 +77,6 @@ def draw_board(tableaus, free_cells, foundations, dragging_cards, mouse_x, mouse
         bw = int((WIDTH - 80) * done / total_moves)
         pygame.draw.rect(screen, (0, 220, 80), pygame.Rect(40, 762, bw, 4))
 
-<<<<<<< HEAD
-=======
     if is_won:
         overlay = pygame.Surface((WIDTH, HEIGHT))
         overlay.set_alpha(150)
@@ -137,5 +103,4 @@ def draw_board(tableaus, free_cells, foundations, dragging_cards, mouse_x, mouse
         ts = font.render(name, True, (0, 0, 0))
         screen.blit(ts, ts.get_rect(center=rect.center))
 
->>>>>>> origin/final
     pygame.display.flip()
